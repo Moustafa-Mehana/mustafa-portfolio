@@ -1,0 +1,63 @@
+# Runs the project's own tests on every push and pull request.
+# Nothing is deployed here and no secrets are used. Vercel deploys the site by itself.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Syntax and data checks
+        run: |
+          for f in main.js assistant.js api/chat.js api/github-contributions.js scripts/build-standalone.mjs scripts/build-certificates.mjs; do node --check "$f"; done
+          for f in data/assistant.json data/certificates.json vercel.json; do python -c "import json,sys; json.load(open('$f'))"; done
+          node scripts/build-certificates.mjs
+          git diff --exit-code index.html   # the certificate gallery in index.html must match data/certificates.json
+
+      - name: Unit tests (Node)
+        run: node --test tests/api.test.mjs tests/chat.test.mjs tests/assistant-engine.test.mjs
+
+      - name: Install browser test tools
+        run: |
+          npm install --no-save --no-package-lock axe-core
+          python -m pip install playwright pillow
+          python -m playwright install --with-deps chromium
+
+      - name: Browser tests
+        env:
+          AXE_PATH: node_modules/axe-core/axe.min.js
+          SHOTS_DIR: ${{ runner.temp }}/shots
+        run: |
+          mkdir -p "$SHOTS_DIR"
+          failed=0
+          for t in regression features github contact assistant csp standalone; do
+            echo "::group::$t"
+            python "tests/$t.py" || failed=1
+            echo "::endgroup::"
+          done
+          exit $failed
+
+      # Timing based, so it can fail on a slow runner. It reports but never blocks.
+      - name: Performance timings (informational)
+        continue-on-error: true
+        env:
+          PERF_OUT: ${{ runner.temp }}/perf.json
+        run: python tests/perf.py
